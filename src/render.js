@@ -84,6 +84,12 @@ function draw(ctx, canvas, match, fx, view) {
   // which is exactly the frame they exist for.
   for (const ring of fx.rings) drawRing(ctx, ring, toX, toY, unit);
 
+  // A fighter that brought its own epitaph gets it as scenery: the stone goes
+  // down *behind* the bodies, so the survivor is standing in front of their own
+  // grave rather than buried under a caption. It also lands before the K.O.
+  // dim, which leaves the stone darkened and the winner bright on top of it.
+  if (fx.lastStand && fx.lastStand.text) drawTombstone(ctx, fx.lastStand, toX, toY, unit, L, theme);
+
   // On a K.O. the arena dims — but the winner is redrawn over the dim, so the
   // frame that gets screenshotted has a bright winner, not a grey one.
   if (fx.ko) drawKoDim(ctx, fx.ko, L);
@@ -99,8 +105,9 @@ function draw(ctx, canvas, match, fx, view) {
 
   for (const spark of fx.sparks) drawSpark(ctx, spark, toX, toY, unit);
   for (const popup of fx.popups) drawPopup(ctx, popup, toX, toY, unit, L, theme);
+  for (const toast of fx.toasts) drawToast(ctx, toast, toX, toY, L, theme);
 
-  if (fx.lastStand) drawLastStand(ctx, fx.lastStand, L, view, theme);
+  if (fx.lastStand && !fx.lastStand.text) drawLastStand(ctx, fx.lastStand, L, view, theme);
   if (fx.ko) drawKoText(ctx, fx.ko, match, L, view, theme);
 
   ctx.restore();
@@ -114,6 +121,48 @@ function draw(ctx, canvas, match, fx, view) {
 }
 
 /* ------------------------------------------------------------- the pieces */
+
+/**
+ * Artwork fitted to the hitbox **by width**, not by `min`.
+ *
+ * The hitbox is a square of side `size`. Fitting a portrait cut-out by `min`
+ * fills the box vertically and leaves air at the sides — for a 440x578 cut-out
+ * in a 240-unit box the drawn width is 183, so a quarter of the hitbox is
+ * phantom and two such fighters bounce apart through visible space. Filling by
+ * width makes the visible body the hitbox; tall artwork overhangs the square,
+ * which reads fine, where a body that does not reach its own hitbox does not.
+ */
+function spriteBox(sprite, size) {
+  return { w: size, h: sprite.naturalHeight * (size / sprite.naturalWidth) };
+}
+
+/**
+ * A white silhouette of a sprite, cached per sprite and size.
+ *
+ * `source-atop` composites against the *whole canvas*, and the arena behind the
+ * fighters is opaque — so filling white directly on the main context whitens the
+ * sprite's transparent margins too, i.e. paints a rectangle rather than a
+ * silhouette. Measured by diffing a flash-on frame against a flash-off one, that
+ * covered 99% of the artwork's rectangle. Building the white-out on its own
+ * transparent layer is what makes `source-atop` mask to the artwork's alpha.
+ */
+const flashLayers = new WeakMap();
+function flashLayer(sprite, w, h) {
+  const cached = flashLayers.get(sprite);
+  if (cached && cached.w === w && cached.h === h) return cached.canvas;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w));
+  canvas.height = Math.max(1, Math.round(h));
+  const layer = canvas.getContext('2d');
+  layer.drawImage(sprite, 0, 0, canvas.width, canvas.height);
+  layer.globalCompositeOperation = 'source-atop';
+  layer.fillStyle = '#ffffff';
+  layer.fillRect(0, 0, canvas.width, canvas.height);
+
+  flashLayers.set(sprite, { canvas, w, h });
+  return canvas;
+}
 
 function drawFighter(ctx, fighter, match, view, toX, toY, unit, theme, pop = 1) {
   const size = fighter.size * unit;
@@ -129,10 +178,7 @@ function drawFighter(ctx, fighter, match, view, toX, toY, unit, theme, pop = 1) 
   if (dead) ctx.globalAlpha = 0.22;
 
   if (sprite && sprite.complete && sprite.naturalWidth) {
-    // Fit the artwork inside the hitbox square, preserving its aspect ratio.
-    const scale = Math.min(size / sprite.naturalWidth, size / sprite.naturalHeight);
-    const w = sprite.naturalWidth * scale;
-    const h = sprite.naturalHeight * scale;
+    const { w, h } = spriteBox(sprite, size);
     ctx.drawImage(sprite, -w / 2, -h / 2, w, h);
   } else {
     roundRectPath(ctx, -half, -half, size, size, size * 0.16);
@@ -157,11 +203,8 @@ function drawFighter(ctx, fighter, match, view, toX, toY, unit, theme, pop = 1) 
     ctx.globalAlpha = Math.min(1, flash) * 0.92;
     ctx.fillStyle = '#ffffff';
     if (sprite && sprite.complete && sprite.naturalWidth) {
-      const scale = Math.min(size / sprite.naturalWidth, size / sprite.naturalHeight);
-      const w = sprite.naturalWidth * scale;
-      const h = sprite.naturalHeight * scale;
-      ctx.globalCompositeOperation = 'source-atop';
-      ctx.fillRect(-w / 2, -h / 2, w, h);
+      const { w, h } = spriteBox(sprite, size);
+      ctx.drawImage(flashLayer(sprite, w, h), -w / 2, -h / 2, w, h);
     } else {
       roundRectPath(ctx, -half, -half, size, size, size * 0.16);
       ctx.fill();
@@ -241,6 +284,40 @@ function drawPopup(ctx, popup, toX, toY, unit, L, theme) {
   ctx.restore();
 }
 
+/**
+ * A system-toast-shaped caption, carried on the event rather than looked up —
+ * the renderer has no access to the roster and should not grow one.
+ */
+function drawToast(ctx, toast, toX, toY, L, theme) {
+  const p = progress(toast);
+  const alpha = p < 0.08 ? p / 0.08 : p > 0.72 ? Math.max(0, 1 - (p - 0.72) / 0.28) : 1;
+  const size = L.stage.w * 0.036;
+  const pad = size * 0.62;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `800 ${size}px ${theme.fontStack}`;
+  const width = ctx.measureText(toast.text).width;
+
+  const x = clamp(toX(toast.x), L.inner.x + width / 2 + pad + 8, L.inner.x + L.inner.w - width / 2 - pad - 8);
+  const y = Math.max(L.inner.y + size * 1.6, toY(toast.y));
+  const boxW = width + pad * 2;
+  const boxH = size * 1.9;
+
+  roundRectPath(ctx, x - boxW / 2, y - boxH / 2, boxW, boxH, boxH * 0.34);
+  ctx.fillStyle = toast.accent ? theme.toastAccent : theme.toastFill;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1, size * 0.07);
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+  ctx.stroke();
+
+  ctx.fillStyle = toast.accent ? '#06283c' : theme.toastText;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(toast.text, x, y + size * 0.04);
+  ctx.restore();
+}
+
 function drawRing(ctx, ring, toX, toY, unit) {
   const p = progress(ring);
   const radius = (ring.from + (ring.to - ring.from) * easeOut(p)) * unit;
@@ -289,6 +366,66 @@ function drawLastStand(ctx, lastStand, L, view, theme) {
     outlineWidth: L.stage.w * 0.009,
     theme,
   });
+  ctx.restore();
+}
+
+/**
+ * A headstone with an epitaph on it, planted where the fighter was standing.
+ * It rises out of the floor over the first fifth of a second, which is what
+ * sells it as a thing that arrived rather than a caption that was switched on.
+ */
+function drawTombstone(ctx, lastStand, toX, toY, unit, L, theme) {
+  const t = lastStand.t;
+  const rise = Math.min(1, t / 0.18);
+  const alpha = t < 0.08 ? t / 0.08 : t > 1.3 ? Math.max(0, 1 - (t - 1.3) / 0.3) : 1;
+  const w = L.stage.w * 0.42;
+  const cx = clamp(toX(lastStand.x), L.inner.x + w / 2, L.inner.x + L.inner.w - w / 2);
+  const cy = toY(lastStand.y) - w * 0.2 + (1 - easeOut(rise)) * w * 0.3;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  stoneShape(ctx, cx, cy, w, theme);
+  ctx.restore();
+}
+
+/**
+ * The stone carries no writing. The epitaph goes in the caption band instead —
+ * the survivor is standing in front of the stone, so anything engraved on it is
+ * half behind a body, and the band is 22% of the frame with no shake in it. Same
+ * split as everything else here: the arena shows what happened, the band says
+ * what it was.
+ */
+function stoneShape(ctx, cx, cy, width, theme) {
+  const w = width;
+  const h = w * 0.74;
+  const r = w / 2;
+  const x = cx - w / 2;
+  const y = cy - h / 2;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x, y + h);
+  ctx.lineTo(x, y + r);
+  ctx.arc(cx, y + r, r, Math.PI, 0);
+  ctx.lineTo(x + w, y + h);
+  ctx.closePath();
+  ctx.fillStyle = theme.stoneFill;
+  ctx.fill();
+  ctx.lineWidth = Math.max(2, w * 0.018);
+  ctx.strokeStyle = theme.stoneShade;
+  ctx.stroke();
+
+  // An engraved inset, so the slab reads as carved stone rather than a panel.
+  ctx.beginPath();
+  const inset = w * 0.085;
+  const ir = r - inset;
+  ctx.moveTo(x + inset, y + h - inset);
+  ctx.lineTo(x + inset, y + r);
+  ctx.arc(cx, y + r, ir, Math.PI, 0);
+  ctx.lineTo(x + w - inset, y + h - inset);
+  ctx.lineWidth = Math.max(1, w * 0.008);
+  ctx.strokeStyle = theme.stoneShade;
+  ctx.stroke();
   ctx.restore();
 }
 

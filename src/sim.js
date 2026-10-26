@@ -16,6 +16,7 @@
  */
 
 import { makeRng, hashSeed } from './rng.js';
+import { initTraits, runExchangeTraits } from './traits.js';
 
 export const TICK_HZ = 60;
 export const TICK = 1 / TICK_HZ;
@@ -55,6 +56,10 @@ export const DEFAULT_RULES = {
   suddenDeathFactor: 12,
   /** Absolute cap. If this is ever reached, the healthier fighter is declared the winner. */
   maxSeconds: 120,
+  /**
+   * A floor under the ramp past `suddenDeathAt`, not a replacement for it. The
+   * default ramp overtakes this at t=55s, so at these numbers it never binds.
+   */
 
   /** How long the simulation keeps ticking after the K.O., for the outro. */
   koOutro: 2.5,
@@ -73,6 +78,14 @@ export const DEFAULT_FIGHTER = {
   damageJitter: 0.18,
   /** Degrees per second of spin. 0 reads best for cut-out people. */
   rotateSpeed: 0,
+  /**
+   * Character behaviour, as plain data so a match config stays JSON. Keys are
+   * looked up in `traits.js`; the simulation itself knows nothing about any
+   * particular character. See `characters.js` for the presets.
+   */
+  traits: {},
+  /** Optional caption for this fighter's last stand, in place of "LAST STAND". */
+  lastStandText: '',
 };
 
 /* ------------------------------------------------------------------ setup */
@@ -111,6 +124,17 @@ export function createMatch(config = {}) {
 
 function makeFighter(spec, index, state) {
   const base = { ...DEFAULT_FIGHTER, ...spec };
+
+  // Object spread copies `undefined` keys, so DEFAULT_FIGHTER does not backstop
+  // a stat that arrives undefined or NaN from a text input or a CLI flag. One
+  // NaN propagates into hp and then every downstream comparison reads false,
+  // which used to surface as an unrelated crash several functions later.
+  for (const key of ['hp', 'size', 'speed', 'damage', 'damageJitter', 'rotateSpeed']) {
+    if (!Number.isFinite(base[key])) {
+      throw new TypeError(`fighter ${index} has a non-finite ${key}: ${base[key]}`);
+    }
+  }
+
   const maxHp = Math.max(1, Math.round(base.hp));
   const fighter = {
     index,
@@ -132,7 +156,18 @@ function makeFighter(spec, index, state) {
     hitsDealt: 0,
     hitsTaken: 0,
     damageDealt: 0,
+    traits: base.traits || {},
+    lastStandText: base.lastStandText || '',
+    /**
+     * Traits roll on their own stream, never on `state.rng`. The physics stream
+     * is a single sequence and every draw from it shifts everything downstream,
+     * so a trait drawing from it would silently re-roll every stored seed. With
+     * a private stream per fighter, a match whose fighters have no traits
+     * replays frame for frame against the version before traits existed.
+     */
+    traitRng: makeRng(state.seed ^ Math.imul(0x9e3779b9, index + 1)),
   };
+  initTraits(fighter);
   place(fighter, index, state);
   return fighter;
 }
@@ -355,25 +390,48 @@ function resolveBodyCollision(state) {
 function applyHit(state, a, b) {
   const rules = state.rules;
   const multiplier = damageMultiplier(state);
-  const dealt = [0, 0];
   const hpBefore = [a.hp, b.hp];
 
-  // Both sides take damage on a body hit. Asymmetry comes later, from weapons.
+  /**
+   * Three passes, and the split is load-bearing.
+   *
+   * Pass one rolls both directions and nothing else, in the same order and with
+   * the same number of `state.rng()` draws as before traits existed — that is
+   * what keeps stored seeds replaying identically. Pass two hands the whole
+   * exchange to the traits, which may rewrite either number but roll only on
+   * their own streams. Pass three applies the result.
+   *
+   * `delivered` is "this direction was not gated by i-frames", which is a
+   * different question from "this direction did damage": a trait is allowed to
+   * zero a hit, and such a hit still has to arm the cooldown. Skipping that
+   * re-rolls the same physical collision ~7 ticks later, when hitstop has ended
+   * but the cooldown has not, and is worth about nine points of win rate.
+   */
+  const delivered = [false, false];
+  const draft = [0, 0];
+
   for (const [attacker, defender] of [[a, b], [b, a]]) {
     if (state.time < defender.hitCooldownUntil) continue;
     const roll = 1 + (state.rng() - 0.5) * 2 * attacker.damageJitter;
-    const damage = Math.max(1, Math.round(attacker.damage * roll * multiplier));
-
-    defender.hp = Math.max(0, defender.hp - damage);
-    defender.flashUntil = state.time + rules.flash;
-    defender.hitCooldownUntil = state.time + rules.hitCooldown;
-    defender.hitsTaken += 1;
-    attacker.hitsDealt += 1;
-    attacker.damageDealt += damage;
-    dealt[defender.index] = damage;
+    delivered[defender.index] = true;
+    draft[defender.index] = Math.max(1, Math.round(attacker.damage * roll * multiplier));
   }
 
-  if (!dealt[0] && !dealt[1]) return;
+  if (!delivered[0] && !delivered[1]) return;
+
+  const dealt = runExchangeTraits(state, { fighters: [a, b], delivered, damage: draft, multiplier });
+
+  for (const [attacker, defender] of [[a, b], [b, a]]) {
+    const i = defender.index;
+    if (!delivered[i]) continue;
+    defender.hitCooldownUntil = state.time + rules.hitCooldown;
+    if (!dealt[i]) continue;
+    defender.hp = Math.max(0, defender.hp - dealt[i]);
+    defender.flashUntil = state.time + rules.flash;
+    defender.hitsTaken += 1;
+    attacker.hitsDealt += 1;
+    attacker.damageDealt += dealt[i];
+  }
 
   // Last stand: pull one fighter back from a double K.O.
   if (rules.drawBreaker && a.hp <= 0 && b.hp <= 0 && hpBefore[0] !== hpBefore[1]) {
@@ -383,11 +441,17 @@ function applyHit(state, a, b) {
       type: 'laststand',
       time: state.time,
       fighter: survivor.index,
+      text: survivor.lastStandText,
       x: survivor.x,
       y: survivor.y,
     });
   }
 
+  // The hitstop and the impact fire for any delivered exchange, even one both
+  // fighters shrugged off. They bounce apart either way, and an exchange with
+  // no shake, no ring and no sparks reads as the renderer having dropped a
+  // frame — which is exactly what a mirror match of two cancelling fighters
+  // used to produce, about 1.7 times a match.
   state.hitstop = rules.hitstop;
   state.events.push({
     type: 'hit',
@@ -402,7 +466,7 @@ function applyHit(state, a, b) {
   });
 
   const downed = state.fighters.filter((fighter) => fighter.hp <= 0);
-  if (downed.length) declareEnd(state, downed.length === 2 ? null : state.fighters.find((f) => f.hp > 0).index, 'ko');
+  if (downed.length) declareEnd(state, downed.length === 2 ? null : 1 - downed[0].index, 'ko');
 }
 
 /**
@@ -411,13 +475,19 @@ function applyHit(state, a, b) {
  */
 function damageMultiplier(state) {
   const rules = state.rules;
-  if (state.time >= rules.suddenDeathAt) return rules.suddenDeathFactor;
   if (state.time < rules.overtimeAt) return 1;
   const steps = Math.floor((state.time - rules.overtimeAt) / rules.overtimeStep) + 1;
-  return Math.pow(rules.overtimeFactor, steps);
+  const ramp = Math.pow(rules.overtimeFactor, steps);
+  // A floor, not an override. At the default numbers the ramp passes 12x at
+  // t=55s and reaches 26.8x by t=63s, so returning `suddenDeathFactor` flat
+  // meant damage *dropped* to 44.7% the moment sudden death engaged. Identical
+  // below 70s, so no stored seed moves.
+  if (state.time >= rules.suddenDeathAt) return Math.max(ramp, rules.suddenDeathFactor);
+  return ramp;
 }
 
 function enforceTimeLimit(state) {
+  if (state.status !== 'running') return;
   if (state.time < state.rules.maxSeconds) return;
   const [a, b] = state.fighters;
   const winner = a.hp === b.hp ? null : a.hp > b.hp ? 0 : 1;
@@ -453,7 +523,10 @@ function declareEnd(state, winnerIndex, endedBy) {
 export function runHeadless(config = {}) {
   const state = createMatch(config);
   const hits = [];
-  let guard = Math.ceil((DEFAULT_RULES.maxSeconds + DEFAULT_RULES.koOutro + 5) * TICK_HZ);
+  // Off `state.rules`, not the defaults: a match with a raised `maxSeconds` used
+  // to run out of guard and return a half-finished result with `endedBy: null`,
+  // which reads as "no timeout" in the tooling.
+  let guard = Math.ceil((state.rules.maxSeconds + state.rules.koOutro + 5) * TICK_HZ);
 
   while (state.status !== 'done' && guard-- > 0) {
     step(state);
@@ -462,6 +535,8 @@ export function runHeadless(config = {}) {
 
   return {
     seed: state.seed,
+    /** True if the guard ran out before the match finished — never expected. */
+    truncated: state.status !== 'done',
     winner: state.winner,
     winnerName: state.winner === null ? null : state.fighters[state.winner].name,
     endedBy: state.endedBy,

@@ -17,6 +17,17 @@ import { makeRng, hashSeed } from './rng.js';
 const POPUP_LIFE = 0.95;
 const SPARK_LIFE = 0.55;
 const RING_LIFE = 0.42;
+const TOAST_LIFE = 1.0;
+/**
+ * How long the K.O. overlay waits when a last stand fired on the same tick.
+ *
+ * It always does: `applyHit` restores the survivor to 1 HP and then declares the
+ * K.O., so the two events are 0 ticks apart in every match that has one. Without
+ * a hold, the banner, the white flash, the dim and the giant K.O. stamp all land
+ * on the same frames and the moment is never actually shown. `koOutro` is 2.5s,
+ * so this is borrowed from slack.
+ */
+const KO_HOLD = 0.6;
 
 export function createFx(seed = 1, colors = []) {
   const rng = makeRng(hashSeed(seed) ^ 0x5bf03635);
@@ -30,10 +41,12 @@ export function createFx(seed = 1, colors = []) {
     shakeY: 0,
     flash: 0,
     ko: null, // { t, winner, loser, endedBy }
-    lastStand: null, // { t, fighter }
+    pendingKo: null, // a K.O. waiting out KO_HOLD so the last stand gets its own frames
+    lastStand: null, // { t, fighter, text }
     popups: [],
     sparks: [],
     rings: [],
+    toasts: [],
 
     ingest(events) {
       for (const event of events) ingestOne(this, event);
@@ -61,7 +74,18 @@ export function createFx(seed = 1, colors = []) {
         spark.vx *= 0.97;
       });
       advance(this.rings, dt, null);
+      advance(this.toasts, dt, (toast) => {
+        toast.y += toast.vy * dt;
+        toast.vy *= 0.86;
+      });
 
+      if (this.pendingKo) {
+        this.pendingKo.wait -= dt;
+        if (this.pendingKo.wait <= 0) {
+          this.ko = this.pendingKo.ko;
+          this.pendingKo = null;
+        }
+      }
       if (this.ko) this.ko.t += dt;
       if (this.lastStand) {
         this.lastStand.t += dt;
@@ -76,10 +100,12 @@ export function createFx(seed = 1, colors = []) {
       this.shakeY = 0;
       this.flash = 0;
       this.ko = null;
+      this.pendingKo = null;
       this.lastStand = null;
       this.popups.length = 0;
       this.sparks.length = 0;
       this.rings.length = 0;
+      this.toasts.length = 0;
     },
   };
 }
@@ -120,8 +146,29 @@ function ingestOne(fx, event) {
     return;
   }
 
+  if (event.type === 'trait') {
+    // Generic by construction: the effect layer never learns which character
+    // sent this, it just draws the string the simulation handed it.
+    const settling = event.label === 'RETRY';
+    fx.toasts.push({
+      x: event.x,
+      y: event.y,
+      vy: -150,
+      born: fx.time,
+      life: TOAST_LIFE,
+      text: event.text || event.label,
+      amount: event.amount,
+      accent: settling,
+    });
+    if (settling) fx.shake = Math.min(26, fx.shake + 6);
+    return;
+  }
+
   if (event.type === 'laststand') {
-    fx.lastStand = { t: 0, fighter: event.fighter };
+    fx.lastStand = { t: 0, fighter: event.fighter, text: event.text || '', x: event.x, y: event.y };
+    // The payoff gets the frame to itself; a system toast left over from two
+    // exchanges ago is just clutter on top of it.
+    fx.toasts.length = 0;
     fx.shake = Math.min(30, fx.shake + 22);
     fx.flash = Math.max(fx.flash, 0.5);
     fx.rings.push({ x: event.x, y: event.y, born: fx.time, life: 0.7, from: 30, to: 340 });
@@ -130,7 +177,10 @@ function ingestOne(fx, event) {
   }
 
   if (event.type === 'ko') {
-    fx.ko = { t: 0, winner: event.winner, loser: event.loser, endedBy: event.endedBy };
+    const ko = { t: 0, winner: event.winner, loser: event.loser, endedBy: event.endedBy };
+    // Hold the stamp if a last stand just fired, so that beat gets clear frames.
+    if (fx.lastStand && fx.lastStand.t < 0.001) fx.pendingKo = { wait: KO_HOLD, ko };
+    else fx.ko = ko;
     fx.shake = 30;
     fx.flash = 0.95;
     fx.rings.push({ x: event.x, y: event.y, born: fx.time, life: 0.8, from: 40, to: 460 });

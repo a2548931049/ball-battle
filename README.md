@@ -4,9 +4,9 @@ A deterministic bounce-battle simulator for short-form video — the "two fighte
 bounce around a box like a DVD screensaver and knock each other's health bar
 down" format (Earclacks / SpennTF2 style).
 
-Status: **the game works.** Character artwork is not wired in yet; fighters draw
-as coloured placeholder squares, and the renderer already accepts cut-out PNGs
-through `setSprites()`.
+Status: **the game works, and it has a roster.** Fighters can be characters with
+artwork and behaviour, or plain coloured squares. The first character is
+深度求索娘 — see `docs/characters/deepseek-chan.md`.
 
 ## Run it
 
@@ -20,10 +20,16 @@ python3 -m http.server 8080
 Tune the numbers without rendering anything:
 
 ```bash
-node tools/simulate.mjs --seeds 300
-node tools/simulate.mjs --seed 42            # one match, full detail as JSON
+node tools/simulate.mjs --list                          # who is on the roster
+node tools/simulate.mjs --a deepseek --b stock --seeds 20000
+node tools/simulate.mjs --a deepseek --b stock --seeds 20000 --from 500001
+node tools/simulate.mjs --a deepseek --seed 42          # one match, as JSON
 node tools/simulate.mjs --damage 60 --speed 520 --hp 1500
 ```
+
+Sweep on one seed range, confirm on another: configurations that share seeds
+share a ±2-point common-mode error, so the best row in a sweep is usually the
+luckiest one. `docs/balance.md` has the protocol and the reasoning.
 
 ## Why it is built this way
 
@@ -49,13 +55,18 @@ renderer scales onto whatever stage it is drawing, so a 540x960 preview and a
 1080x1920 render are the identical fight at different pixel sizes.
 
 ```
-src/rng.js      seeded PRNG (mulberry32)
-src/sim.js      the simulation — the only thing that owns match state
-src/fx.js       render-only effects, fed by simulation events
-src/theme.js    colours and stage geometry
-src/render.js   canvas renderer
-index.html      live preview + controls
-tools/simulate.mjs   headless batch runner, for tuning
+src/rng.js         seeded PRNG (mulberry32)
+src/sim.js         the simulation — the only thing that owns match state
+src/traits.js      character behaviour: one hook, called once per exchange
+src/characters.js  the roster, as plain data
+src/fx.js          render-only effects, fed by simulation events
+src/theme.js       colours, type and stage geometry
+src/render.js      canvas renderer
+index.html         live preview + controls
+tools/simulate.mjs headless batch runner, for tuning
+assets/            cut-out character art
+docs/balance.md    what the engine does to characters, measured
+docs/characters/   one design note per character
 ```
 
 ## What the simulation actually does
@@ -102,12 +113,13 @@ matches. Now the fighter that went into the fatal blow with more health survives
 on 1 HP instead, which also happens to be the best moment in the format. Set
 `rules.drawBreaker = false` to allow genuine double K.O.s.
 
-Measured over 300 seeds at the default numbers:
+Measured over 20,000 seeds at the default numbers:
 
 ```
-match length     min 16.4s  median 31.0s  p95 40.8s  max 46.0s
-hits per match   min 7  median 13  max 21
-win split        145 / 150, 5 draws, 0 matches hit the time cap
+match length     median 31.6s  p95 40.4s  p99.9 49.7s
+collisions       median 13, 0.423 per second
+win split        49.6% / 49.4%, 1.0% draws, 0 matches hit the time cap
+contested time   99.8%   photo finish 96.0%   last stand 75.2%
 ```
 
 ## Credit
@@ -124,14 +136,40 @@ approach frame removes the need for a separate i-frame system.
 The arena blue (`#0b8fd1`) and the black-framed square arena with caption bands
 above and below are measured off the reference frame this project started from.
 
+## Characters
+
+A character is a stat block plus trait parameters plus art, all plain data in
+`src/characters.js`, so a whole match still fits in the config JSON. Behaviour
+lives in `src/traits.js` behind a single hook:
+
+```js
+exchange(state, ex, self, params)
+```
+
+It is called once per body collision, after both damage rolls are drawn and
+before either is applied, and it may rewrite either number. One wide hook rather
+than several narrow ones, because half the mechanics worth building need to see
+the whole exchange or write the *other* fighter — and because there is nowhere
+to add a second one.
+
+Two rules a trait may not break: roll on `self.traitRng`, never on `state.rng`
+(one extra draw from the physics stream re-rolls every stored seed), and never
+touch `hp` directly. A match whose fighters have no traits replays frame for
+frame against the engine from before traits existed — 2,000 seeds, checked.
+
+Before adding one, read `docs/balance.md`. The short version: tune for contested
+time rather than for a 50% win rate, never express a character as a flat HP or
+damage edge, and prefer moving damage around in time over deleting it.
+
 ## Next
 
-- Cut-out PNG fighters (`renderer.setSprites([img, img])` already works; the
-  preview has file pickers). Needs sprite-aware sizing and a flip-toward-the-
-  opponent option.
+- Flip-toward-the-opponent for cut-out art, and a per-character `art.win` swap
+  on the K.O. frame (the data is already there, the renderer ignores it).
 - Weapons / moves: an attack is a timeline of nodes (hitbox, projectile, wait,
   velocity, loop) hung off a collision, which is how the original gets its
-  variety. The event system is already the right shape for it.
+  variety. That is a different axis from traits — traits are what a fighter does
+  to an exchange it is already in — and the event system is the right shape for
+  both.
 - Headless frame renderer: drive `step()` + `draw()` from Node with the same
   fixed tick, write PNGs, hand them to ffmpeg. This is the reason the simulation
   is deterministic, and it is a small file away.

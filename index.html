@@ -133,6 +133,10 @@
         <div class="panel">
           <h2>Fighters</h2>
           <div class="row">
+            <label><span>Character</span><select id="f0char"></select></label>
+            <label><span>Character</span><select id="f1char"></select></label>
+          </div>
+          <div class="row">
             <label><span>Name</span><input id="f0name" value="Red" /></label>
             <label><span>Name</span><input id="f1name" value="Yellow" /></label>
           </div>
@@ -144,14 +148,25 @@
             <label><span>Image (PNG)</span><input id="f0sprite" type="file" accept="image/*" /></label>
             <label><span>Image (PNG)</span><input id="f1sprite" type="file" accept="image/*" /></label>
           </div>
-          <div class="row-3">
-            <label><span>HP</span><input id="hp" type="number" value="1000" min="1" step="50" /></label>
-            <label><span>Size</span><input id="size" type="number" value="190" min="40" max="400" step="10" /></label>
-            <label><span>Speed</span><input id="fspeed" type="number" value="450" min="80" max="1200" step="25" /></label>
+          <div class="row">
+            <label><span>HP</span><input id="f0hp" type="number" min="1" step="50" /></label>
+            <label><span>HP</span><input id="f1hp" type="number" min="1" step="50" /></label>
           </div>
           <div class="row">
-            <label><span>Damage</span><input id="damage" type="number" value="46" min="1" step="2" /></label>
-            <label><span>Spin °/s</span><input id="spin" type="number" value="0" step="15" /></label>
+            <label><span>Size</span><input id="f0size" type="number" min="40" max="400" step="10" /></label>
+            <label><span>Size</span><input id="f1size" type="number" min="40" max="400" step="10" /></label>
+          </div>
+          <div class="row">
+            <label><span>Speed</span><input id="f0speed" type="number" min="0" max="1200" step="20" /></label>
+            <label><span>Speed</span><input id="f1speed" type="number" min="0" max="1200" step="20" /></label>
+          </div>
+          <div class="row">
+            <label><span>Damage</span><input id="f0damage" type="number" min="1" step="0.5" /></label>
+            <label><span>Damage</span><input id="f1damage" type="number" min="1" step="0.5" /></label>
+          </div>
+          <div class="row">
+            <label><span>Spin °/s</span><input id="f0spin" type="number" value="0" step="15" /></label>
+            <label><span>Spin °/s</span><input id="f1spin" type="number" value="0" step="15" /></label>
           </div>
         </div>
 
@@ -159,7 +174,7 @@
           <h2>Captions</h2>
           <label><span>Title (one line each)</span><textarea id="title" rows="2">Red vs Yellow
 ROUND 1</textarea></label>
-          <label><span>Bottom caption</span><input id="caption" value="Like and Subscribe!" /></label>
+          <label><span>Bottom caption (idle)</span><input id="caption" value="Like and Subscribe!" /></label>
           <label><span>Watermark</span><input id="watermark" placeholder="@yourhandle" /></label>
         </div>
 
@@ -174,14 +189,20 @@ ROUND 1</textarea></label>
     </div>
 
     <script type="module">
-      import { createMatch, step, drainEvents, TICK, DEFAULT_RULES } from './src/sim.js';
+      import { createMatch, step, drainEvents, TICK, DEFAULT_FIGHTER } from './src/sim.js';
       import { createFx } from './src/fx.js';
       import { createRenderer } from './src/render.js';
+      import { CHARACTERS, CHARACTER_IDS } from './src/characters.js';
 
       const canvas = document.querySelector('#stage');
       const $ = (id) => document.querySelector('#' + id);
 
       const sprites = [null, null];
+      /** Art that came from a character preset, so a manual pick can override it. */
+      const presetArt = [null, null];
+      /** The caption band is a free 420px of explanation; events drive it. */
+      let captionUntil = 0;
+      let captionText = '';
       let match = null;
       let fx = null;
       let renderer = createRenderer(canvas);
@@ -194,15 +215,50 @@ ROUND 1</textarea></label>
       function readConfig() {
         return {
           seed: $('seed').value || 'seed',
-          fighters: [0, 1].map((i) => ({
-            name: $(`f${i}name`).value || `Fighter ${i + 1}`,
-            hp: Number($('hp').value),
-            size: Number($('size').value),
-            speed: Number($('fspeed').value),
-            damage: Number($('damage').value),
-            rotateSpeed: Number($('spin').value),
-          })),
+          fighters: [0, 1].map((i) => {
+            const character = CHARACTERS[$(`f${i}char`).value] || CHARACTERS.stock;
+            return {
+              // Stats come from the boxes so they stay tweakable, but traits and
+              // captions ride along from the preset — they are not numbers a
+              // slider can express.
+              ...character.stats,
+              name: $(`f${i}name`).value || `Fighter ${i + 1}`,
+              hp: Number($(`f${i}hp`).value),
+              size: Number($(`f${i}size`).value),
+              speed: Number($(`f${i}speed`).value),
+              damage: Number($(`f${i}damage`).value),
+              rotateSpeed: Number($(`f${i}spin`).value),
+            };
+          }),
         };
+      }
+
+      /** Fill one side's boxes from a preset, and load its art if it has any. */
+      function applyCharacter(i, { keepName = false } = {}) {
+        const character = CHARACTERS[$(`f${i}char`).value] || CHARACTERS.stock;
+        const stats = { ...DEFAULT_FIGHTER, ...character.stats };
+        if (!keepName) $(`f${i}name`).value = character.name;
+        if (character.color) $(`f${i}color`).value = character.color.fill;
+        $(`f${i}hp`).value = stats.hp;
+        $(`f${i}size`).value = stats.size;
+        $(`f${i}speed`).value = stats.speed;
+        $(`f${i}damage`).value = stats.damage;
+
+        if (character.art && character.art.idle) {
+          const image = new Image();
+          image.onload = () => {
+            presetArt[i] = image;
+            if (!sprites[i] || sprites[i] === presetArt[i]) {
+              sprites[i] = image;
+              renderer.setSprites(sprites);
+            }
+          };
+          image.src = character.art.idle;
+        } else if (sprites[i] && sprites[i] === presetArt[i]) {
+          presetArt[i] = null;
+          sprites[i] = null;
+          renderer.setSprites(sprites);
+        }
       }
 
       function colors() {
@@ -222,6 +278,8 @@ ROUND 1</textarea></label>
         });
         restartAt = null;
         accumulator = 0;
+        captionText = '';
+        captionUntil = 0;
         $('config').value = JSON.stringify(config, null, 2);
       }
 
@@ -235,7 +293,9 @@ ROUND 1</textarea></label>
           let guard = 0;
           while (accumulator >= TICK && guard++ < 300) {
             step(match);
-            fx.ingest(drainEvents(match));
+            const events = drainEvents(match);
+            caption(events);
+            fx.ingest(events);
             fx.update(TICK);
             accumulator -= TICK;
           }
@@ -252,8 +312,31 @@ ROUND 1</textarea></label>
         hud();
       }
 
+      /**
+       * The caption band is 22% of the frame and was showing a fixed string.
+       * Mechanics happen in the arena; this is where they get explained, which
+       * is the only place in this format with room for a sentence and no shake.
+       */
+      function caption(events) {
+        for (const event of events) {
+          if (event.type === 'trait' && event.text) setCaption(event.text, 1.1);
+          else if (event.type === 'laststand' && event.text) setCaption(event.text, 2.0);
+          else if (event.type === 'hit' && event.overtime && !captionText) setCaption('加时：伤害 ×' + event.multiplier.toFixed(1), 1.2);
+        }
+        if (captionText && match.time >= captionUntil) {
+          captionText = '';
+          renderer.setLabels({ caption: $('caption').value });
+        }
+      }
+
+      function setCaption(text, seconds) {
+        captionText = text;
+        captionUntil = match.time + seconds;
+        renderer.setLabels({ caption: text });
+      }
+
       function hud() {
-        const overtime = match.time >= DEFAULT_RULES.overtimeAt && match.status === 'running';
+        const overtime = match.time >= match.rules.overtimeAt && match.status === 'running';
         const status =
           match.status === 'running'
             ? '<span class="tag live">LIVE</span>'
@@ -290,8 +373,16 @@ ROUND 1</textarea></label>
         $('speedLabel').textContent = `${playback.toFixed(2)}x`;
       });
 
-      for (const id of ['seed', 'f0name', 'f1name', 'hp', 'size', 'fspeed', 'damage', 'spin']) {
+      const STAT_IDS = [0, 1].flatMap((i) => [`f${i}name`, `f${i}hp`, `f${i}size`, `f${i}speed`, `f${i}damage`, `f${i}spin`]);
+      for (const id of ['seed', ...STAT_IDS]) {
         $(id).addEventListener('change', build);
+      }
+      for (const i of [0, 1]) {
+        $(`f${i}char`).addEventListener('change', () => {
+          applyCharacter(i);
+          renderer.setColors(colors());
+          build();
+        });
       }
       for (const id of ['f0color', 'f1color']) {
         $(id).addEventListener('input', () => {
@@ -312,7 +403,7 @@ ROUND 1</textarea></label>
         $(`f${i}sprite`).addEventListener('change', (event) => {
           const file = event.target.files && event.target.files[0];
           if (!file) {
-            sprites[i] = null;
+            sprites[i] = presetArt[i];
             renderer.setSprites(sprites);
             return;
           }
@@ -360,11 +451,26 @@ ROUND 1</textarea></label>
         TICK,
         build,
         render: () => renderer.draw(match, fx),
+        /** What the bands are currently showing — handy for checking captions. */
+        get labels() { return { ...renderer.labels }; },
         pause: () => {
           running = false;
           $('play').textContent = 'Play';
         },
       };
+
+      for (const i of [0, 1]) {
+        const select = $(`f${i}char`);
+        select.innerHTML = CHARACTER_IDS
+          .map((id) => `<option value="${id}">${escapeHtml(CHARACTERS[id].display)}</option>`)
+          .join('');
+      }
+      // Open on the matchup worth looking at rather than on two blank squares.
+      $('f0char').value = 'deepseek';
+      $('f1char').value = 'stock';
+      applyCharacter(0);
+      applyCharacter(1);
+      $('title').value = `${CHARACTERS.deepseek.display} vs ${CHARACTERS.stock.display}\nROUND 1`;
 
       build();
       requestAnimationFrame(frame);

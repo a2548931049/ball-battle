@@ -17,7 +17,24 @@ export const THEME = {
   watermark: 'rgba(255, 255, 255, 0.28)',
   koStamp: '#ffffff',
   koStampOutline: '#111111',
-  fontStack: '"Arial Black", "Helvetica Neue", Helvetica, Arial, sans-serif',
+  toastFill: 'rgba(28, 34, 42, 0.92)',
+  toastText: '#ffffff',
+  toastAccent: '#7fd0ff',
+  stoneFill: '#d9dde2',
+  stoneShade: '#aab2bb',
+  stoneText: '#3a424b',
+  /**
+   * Arial Black has no CJK glyphs, so a Chinese caption falls through to
+   * whatever the machine happens to have. That is not only a look problem:
+   * `fitSize` picks a font size from `measureText`, so a different fallback
+   * produces a different size and different line breaks — the preview and a
+   * headless render would disagree. Name the CJK faces explicitly, heaviest
+   * first, and ship a webfont if this ever needs to be exact across machines.
+   */
+  fontStack:
+    '"Arial Black", "Helvetica Neue", Helvetica, Arial, ' +
+    '"PingFang SC", "Hiragino Sans GB", "Source Han Sans SC", "Noto Sans CJK SC", ' +
+    '"Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif',
 };
 
 /** Two placeholder fighters. Readable on the blue, and replaced by cut-out PNGs later. */

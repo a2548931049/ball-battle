@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ball Battle</title>
+    <style>
+      :root {
+        --bg: #11161c;
+        --panel: #1a222b;
+        --line: #2a3542;
+        --text: #e7eef5;
+        --muted: #8ba0b4;
+        --accent: #0b8fd1;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      .app {
+        display: grid;
+        grid-template-columns: auto minmax(320px, 400px);
+        gap: 20px;
+        padding: 20px;
+        align-items: start;
+      }
+      .stage { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+      canvas {
+        height: min(88vh, 1100px);
+        width: auto;
+        max-width: 100%;
+        border-radius: 6px;
+        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.55);
+        background: #000;
+      }
+      .transport { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+      button {
+        font: inherit;
+        font-weight: 600;
+        color: var(--text);
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        padding: 7px 14px;
+        cursor: pointer;
+      }
+      button:hover { border-color: var(--accent); }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #04212f; }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 14px 16px;
+        margin-bottom: 14px;
+      }
+      .panel h2 {
+        margin: 0 0 10px;
+        font-size: 11px;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      label { display: block; margin-bottom: 9px; font-size: 12px; color: var(--muted); }
+      label > span { display: block; margin-bottom: 3px; }
+      input, textarea, select {
+        width: 100%;
+        font: inherit;
+        font-size: 13px;
+        color: var(--text);
+        background: #121a22;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 6px 8px;
+      }
+      input[type="color"] { padding: 2px; height: 32px; }
+      input[type="range"] { padding: 0; }
+      textarea { resize: vertical; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }
+      .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+      .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+      .hud { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; line-height: 1.8; }
+      .hud b { color: var(--text); font-weight: 600; }
+      .hud .k { color: var(--muted); display: inline-block; min-width: 86px; }
+      .tag {
+        display: inline-block;
+        padding: 1px 7px;
+        border-radius: 99px;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        background: #2a3542;
+        color: var(--muted);
+      }
+      .tag.hot { background: #d1440b; color: #fff; }
+      .tag.live { background: #1a7f37; color: #fff; }
+      details summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+      @media (max-width: 900px) {
+        .app { grid-template-columns: 1fr; }
+        canvas { height: auto; width: 100%; max-width: 420px; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <div class="stage">
+        <canvas id="stage" width="1080" height="1920"></canvas>
+        <div class="transport">
+          <button id="play" class="primary">Pause</button>
+          <button id="restart">Restart</button>
+          <button id="reseed">New seed</button>
+          <label style="display: flex; align-items: center; gap: 6px; margin: 0;">
+            <input type="checkbox" id="loop" style="width: auto;" checked /> loop
+          </label>
+        </div>
+      </div>
+
+      <div>
+        <div class="panel">
+          <h2>Match</h2>
+          <div class="hud" id="hud"></div>
+        </div>
+
+        <div class="panel">
+          <h2>Setup</h2>
+          <div class="row">
+            <label><span>Seed</span><input id="seed" value="rematch" /></label>
+            <label><span>Playback <b id="speedLabel">1.0x</b></span><input id="speed" type="range" min="0.25" max="3" step="0.05" value="1" /></label>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Fighters</h2>
+          <div class="row">
+            <label><span>Name</span><input id="f0name" value="Red" /></label>
+            <label><span>Name</span><input id="f1name" value="Yellow" /></label>
+          </div>
+          <div class="row">
+            <label><span>Colour</span><input id="f0color" type="color" value="#f0522e" /></label>
+            <label><span>Colour</span><input id="f1color" type="color" value="#f7d231" /></label>
+          </div>
+          <div class="row">
+            <label><span>Image (PNG)</span><input id="f0sprite" type="file" accept="image/*" /></label>
+            <label><span>Image (PNG)</span><input id="f1sprite" type="file" accept="image/*" /></label>
+          </div>
+          <div class="row-3">
+            <label><span>HP</span><input id="hp" type="number" value="1000" min="1" step="50" /></label>
+            <label><span>Size</span><input id="size" type="number" value="190" min="40" max="400" step="10" /></label>
+            <label><span>Speed</span><input id="fspeed" type="number" value="450" min="80" max="1200" step="25" /></label>
+          </div>
+          <div class="row">
+            <label><span>Damage</span><input id="damage" type="number" value="46" min="1" step="2" /></label>
+            <label><span>Spin °/s</span><input id="spin" type="number" value="0" step="15" /></label>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Captions</h2>
+          <label><span>Title (one line each)</span><textarea id="title" rows="2">Red vs Yellow
+ROUND 1</textarea></label>
+          <label><span>Bottom caption</span><input id="caption" value="Like and Subscribe!" /></label>
+          <label><span>Watermark</span><input id="watermark" placeholder="@yourhandle" /></label>
+        </div>
+
+        <div class="panel">
+          <details>
+            <summary>Match config (JSON)</summary>
+            <textarea id="config" rows="12" readonly style="margin-top: 10px;"></textarea>
+            <button id="copy" style="margin-top: 8px;">Copy</button>
+          </details>
+        </div>
+      </div>
+    </div>
+
+    <script type="module">
+      import { createMatch, step, drainEvents, TICK, DEFAULT_RULES } from './src/sim.js';
+      import { createFx } from './src/fx.js';
+      import { createRenderer } from './src/render.js';
+
+      const canvas = document.querySelector('#stage');
+      const $ = (id) => document.querySelector('#' + id);
+
+      const sprites = [null, null];
+      let match = null;
+      let fx = null;
+      let renderer = createRenderer(canvas);
+      let running = true;
+      let playback = 1;
+      let last = 0;
+      let accumulator = 0;
+      let restartAt = null;
+
+      function readConfig() {
+        return {
+          seed: $('seed').value || 'seed',
+          fighters: [0, 1].map((i) => ({
+            name: $(`f${i}name`).value || `Fighter ${i + 1}`,
+            hp: Number($('hp').value),
+            size: Number($('size').value),
+            speed: Number($('fspeed').value),
+            damage: Number($('damage').value),
+            rotateSpeed: Number($('spin').value),
+          })),
+        };
+      }
+
+      function colors() {
+        return [0, 1].map((i) => ({ fill: $(`f${i}color`).value, outline: shade($(`f${i}color`).value, -0.55) }));
+      }
+
+      function build() {
+        const config = readConfig();
+        match = createMatch(config);
+        fx = createFx(config.seed, colors());
+        renderer.setColors(colors());
+        renderer.setSprites(sprites);
+        renderer.setLabels({
+          title: $('title').value,
+          caption: $('caption').value,
+          watermark: $('watermark').value,
+        });
+        restartAt = null;
+        accumulator = 0;
+        $('config').value = JSON.stringify(config, null, 2);
+      }
+
+      function frame(now) {
+        requestAnimationFrame(frame);
+        const delta = Math.min((now - last) / 1000 || 0, 0.1) * playback;
+        last = now;
+
+        if (running) {
+          accumulator += delta;
+          let guard = 0;
+          while (accumulator >= TICK && guard++ < 300) {
+            step(match);
+            fx.ingest(drainEvents(match));
+            fx.update(TICK);
+            accumulator -= TICK;
+          }
+          if (match.status === 'done' && $('loop').checked) {
+            if (restartAt === null) restartAt = performance.now() + 1200;
+            else if (performance.now() >= restartAt) {
+              $('seed').value = randomSeed();
+              build();
+            }
+          }
+        }
+
+        renderer.draw(match, fx);
+        hud();
+      }
+
+      function hud() {
+        const overtime = match.time >= DEFAULT_RULES.overtimeAt && match.status === 'running';
+        const status =
+          match.status === 'running'
+            ? '<span class="tag live">LIVE</span>'
+            : `<span class="tag">${match.endedBy === 'timeout' ? 'TIME' : 'K.O.'}</span>`;
+        $('hud').innerHTML = `
+          <div><span class="k">time</span><b>${match.time.toFixed(1)}s</b> ${status} ${overtime ? '<span class="tag hot">OVERTIME</span>' : ''}</div>
+          ${match.fighters
+            .map(
+              (f) =>
+                `<div><span class="k">${escapeHtml(f.name)}</span><b>${f.hp}</b> <span style="color:var(--muted)">/ ${f.maxHp} · ${f.hitsDealt} hits · ${f.damageDealt} dmg</span></div>`
+            )
+            .join('')}
+          <div><span class="k">winner</span><b>${
+            match.status === 'running' ? '—' : match.winner === null ? 'draw' : escapeHtml(match.fighters[match.winner].name)
+          }</b></div>
+          <div><span class="k">frames</span><b>${match.tick}</b> <span style="color:var(--muted)">@60fps</span></div>
+        `;
+      }
+
+      /* --------------------------------------------------------- controls */
+
+      $('play').addEventListener('click', () => {
+        running = !running;
+        $('play').textContent = running ? 'Pause' : 'Play';
+        last = performance.now();
+      });
+      $('restart').addEventListener('click', build);
+      $('reseed').addEventListener('click', () => {
+        $('seed').value = randomSeed();
+        build();
+      });
+      $('speed').addEventListener('input', () => {
+        playback = Number($('speed').value);
+        $('speedLabel').textContent = `${playback.toFixed(2)}x`;
+      });
+
+      for (const id of ['seed', 'f0name', 'f1name', 'hp', 'size', 'fspeed', 'damage', 'spin']) {
+        $(id).addEventListener('change', build);
+      }
+      for (const id of ['f0color', 'f1color']) {
+        $(id).addEventListener('input', () => {
+          renderer.setColors(colors());
+          if (fx) fx.colors = colors();
+        });
+      }
+      for (const id of ['title', 'caption', 'watermark']) {
+        $(id).addEventListener('input', () =>
+          renderer.setLabels({
+            title: $('title').value,
+            caption: $('caption').value,
+            watermark: $('watermark').value,
+          })
+        );
+      }
+      for (const i of [0, 1]) {
+        $(`f${i}sprite`).addEventListener('change', (event) => {
+          const file = event.target.files && event.target.files[0];
+          if (!file) {
+            sprites[i] = null;
+            renderer.setSprites(sprites);
+            return;
+          }
+          const image = new Image();
+          image.onload = () => {
+            sprites[i] = image;
+            renderer.setSprites(sprites);
+          };
+          image.src = URL.createObjectURL(file);
+        });
+      }
+      $('copy').addEventListener('click', async () => {
+        await navigator.clipboard.writeText($('config').value);
+        $('copy').textContent = 'Copied';
+        setTimeout(() => ($('copy').textContent = 'Copy'), 1200);
+      });
+
+      /* ------------------------------------------------------------ utils */
+
+      function randomSeed() {
+        return Math.floor(Math.random() * 1e9).toString(36);
+      }
+
+      function shade(hex, amount) {
+        const n = parseInt(hex.slice(1), 16);
+        const channel = (shift) => {
+          const value = (n >> shift) & 255;
+          const next = amount < 0 ? value * (1 + amount) : value + (255 - value) * amount;
+          return Math.round(Math.max(0, Math.min(255, next)));
+        };
+        return `#${[16, 8, 0].map((s) => channel(s).toString(16).padStart(2, '0')).join('')}`;
+      }
+
+      function escapeHtml(text) {
+        return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      }
+
+      // Handle for tooling: capture and render scripts pause the page and drive
+      // the fixed-step loop themselves, so they get exact ticks, not wall time.
+      window.__bb = {
+        get match() { return match; },
+        get fx() { return fx; },
+        step,
+        drain: drainEvents,
+        TICK,
+        build,
+        render: () => renderer.draw(match, fx),
+        pause: () => {
+          running = false;
+          $('play').textContent = 'Play';
+        },
+      };
+
+      build();
+      requestAnimationFrame(frame);
+    </script>
+  </body>
+</html>

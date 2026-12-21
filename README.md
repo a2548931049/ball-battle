@@ -135,3 +135,17 @@ above and below are measured off the reference frame this project started from.
 - Headless frame renderer: drive `step()` + `draw()` from Node with the same
   fixed tick, write PNGs, hand them to ffmpeg. This is the reason the simulation
   is deterministic, and it is a small file away.
+
+## License
+
+The original Ball Battle code and documentation are available under the
+[MIT License](LICENSE). You may use, modify, distribute, and sell them.
+Include the copyright and permission notices in all copies or substantial
+portions of the software.
+
+Character artwork, third-party designs, and trademarks are outside the
+scope of this license. The [DeepSeek-chan design notes](https://github.com/a2548931049/ball-battle/blob/27f307b561068a04dcfbe737b3213ce733f6afc8/docs/characters/deepseek-chan.md)
+credit 上善无形 for the original character 溟月 and flag possible
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+terms. Check the rights and attribution requirements for the artwork
+separately before reusing it, especially in commercial projects.
